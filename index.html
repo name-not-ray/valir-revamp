@@ -49,9 +49,11 @@
     <canvas id="gameCanvas" width="580" height="500"></canvas>
     <button id="btnToggle" class="toggle-btn">☰ Show Panel</button>
     <button id="btnSpam" class="toggle-btn" style="top:44px">⚡ Spam: Off</button>
+    <button id="btnMove" class="toggle-btn" style="top:80px">Dummy: Still</button>
     <div class="status-hud">
       <div id="rangeStatus" style="color:#ffcc00;" class="range-status">Target: Unmarked</div>
       <div id="buffStatus" style="color:#8d8d99;" class="buff-status">Ult Buff: Off</div>
+      <div id="markStatus" style="color:#8d8d99;" class="buff-status">Marks: 0/3</div>
     </div>
     <div class="ability-bar">
       <button id="btnSkill1" class="ability"><span class="key">Q</span><span class="name">S1</span><span class="cd-text"></span><i class="cd-sweep"></i></button>
@@ -106,7 +108,7 @@
   let CD_S1 = 3, CD_S2 = 6, CD_ULT = 20;
   const ULT_DURATION = 8;
 
-  let player, dummy, projectile, basic, animationState, ultCharges, popups = [], s2fx = null, cd = { s1: 0, s2: 0, ult: 0 }, ultTimer = 0, lastT = performance.now();
+  let player, dummy, projectile, basic, animationState, ultCharges, popups = [], s2fx = null, explosions = [], cd = { s1: 0, s2: 0, ult: 0 }, ultTimer = 0, lastT = performance.now();
   let macroTimeouts = [];
 
   function clearMacro() {
@@ -117,11 +119,12 @@
   function init() {
     clearMacro();
     player = { x: 140, y: 250, radius: 15, moveTarget: null, speed: 6 };
-    dummy = { x: 400, y: 250, radius: 20, isMarked: false, baseY: 250, currentY: 250, targetX: 400, targetY: 250, knockupTimer: 0, hitFlash: 0 };
+    dummy = { x: 400, y: 250, radius: 20, isMarked: false, baseY: 250, currentY: 250, targetX: 400, targetY: 250, knockupTimer: 0, hitFlash: 0, marks: 0, markTimer: 0, stun: 0 };
     projectile = { x: 0, y: 0, vx: 0, vy: 0, sx: 0, sy: 0, active: false, speed: 8 };
     basic = { x: 0, y: 0, vx: 0, vy: 0, sx: 0, sy: 0, active: false, speed: 12, range: COMBAT_RANGE, flash: 0, fx: 0, fy: 0 };
     popups = [];
     s2fx = null;
+    explosions = [];
     cd = { s1: 0, s2: 0, ult: 0 };
     ultTimer = 0;
     ultCharges = 0;
@@ -181,6 +184,7 @@
     projectile.vy = Math.sin(a) * projectile.speed;
     projectile.active = true;
     const enhanced = ultCharges > 0;
+    projectile.enhanced = enhanced;
     useCharge();
     if (!enhanced) cd.s1 = CD_S1;
     logEvent("S1 Fireball cast.");
@@ -200,6 +204,7 @@
       animationState.targetY = dummy.baseY - Math.sin(a) * 30;
       animationState.presetDir = dashDirSelect.value;
 
+      animationState.enhanced = ultCharges > 0;
       dummy.isMarked = false;
       useCharge();
       logEvent("Executing Dash-Punch...");
@@ -213,6 +218,7 @@
       basic.vx = Math.cos(a) * basic.speed;
       basic.vy = Math.sin(a) * basic.speed;
       basic.active = true;
+      basic.enhanced = ultTimer > 0;
       logEvent("Normal Basic Attack executed.");
     }
   }
@@ -233,6 +239,7 @@
       dummy.knockupTimer = 25;
       logEvent("S2 Torrent Hit: Knockup + Knockback!");
       hitDummy("S2", "#ff4500");
+      addMark();
     } else {
       logEvent("S2 Torrent Whiffed (Out of Mid-Range)");
     }
@@ -264,6 +271,19 @@
   btnToggle.addEventListener('click', () => {
     const hidden = sidebar.classList.toggle('hidden');
     btnToggle.innerText = hidden ? '☰ Show Panel' : '✕ Hide Panel';
+  });
+
+  const markStatus = document.getElementById('markStatus');
+  // dummy movement mode: still -> chase -> flee
+  let dummyMode = 'still';
+  const DUMMY_SPEED = 1.2;
+  const btnMove = document.getElementById('btnMove');
+  const MODE_LABEL = { still: 'Dummy: Still', chase: 'Dummy: Chase', flee: 'Dummy: Flee' };
+  btnMove.addEventListener('click', () => {
+    dummyMode = dummyMode === 'still' ? 'chase' : dummyMode === 'chase' ? 'flee' : 'still';
+    btnMove.innerText = MODE_LABEL[dummyMode];
+    btnMove.classList.toggle('on', dummyMode !== 'still');
+    logEvent(`Dummy movement: ${dummyMode}.`);
   });
 
   // spam mode: every skill cooldown drops to 0.5s
@@ -390,6 +410,22 @@
     }
   }
 
+  // 3 enhanced marks = stun
+  function addMark() {
+    if (dummy.stun > 0) return;
+    dummy.marks++;
+    dummy.markTimer = 360;
+    if (dummy.marks >= 3) {
+      dummy.marks = 0;
+      dummy.markTimer = 0;
+      dummy.stun = 90;
+      popups.push({ x: dummy.x, y: dummy.currentY - 60, text: 'STUN', color: '#ffe066', life: 60 });
+      logEvent("3 Marks! Target STUNNED.");
+    } else {
+      logEvent(`Mark applied (${dummy.marks}/3).`);
+    }
+  }
+
   // hit indication on the dummy: white flash, shake, floating label
   function hitDummy(text, color) {
     dummy.hitFlash = 10;
@@ -428,6 +464,8 @@
           logEvent("S1 Connected! Target Marked + CD Refunded.");
           hitDummy("S1", "#ff8833");
           cd.s1 = 0;
+          addMark();
+          explosions.push({ x: dummy.x, y: dummy.baseY, r: 70, t: 0, dur: 50 });
           updateUI();
         } else {
           logEvent("S1 Whiffed (Max Range Reached)");
@@ -442,12 +480,28 @@
       const bHit = td <= basic.speed + dummy.radius * 0.5;
       if (!bHit) { basic.x += (tx / td) * basic.speed; basic.y += (ty / td) * basic.speed; }
       if (bHit) {
-        if (bHit) { basic.flash = 8; basic.fx = basic.x; basic.fy = basic.y; hitDummy("BA", "#ffe066"); logEvent("Basic Attack hit."); }
+        if (bHit) { basic.flash = 8; basic.fx = basic.x; basic.fy = basic.y; hitDummy("BA", "#ffe066"); addMark(); logEvent("Basic Attack hit."); }
         basic.active = false;
       }
     }
     if (basic.flash > 0) basic.flash--;
     if (dummy.hitFlash > 0) dummy.hitFlash--;
+    if (dummy.markTimer > 0 && --dummy.markTimer === 0) dummy.marks = 0;
+    if (dummy.stun > 0) dummy.stun--;
+    if (dummy.stun > 0) { markStatus.innerText = 'STUNNED'; markStatus.style.color = '#ffe066'; }
+    else { markStatus.innerText = `Marks: ${dummy.marks}/3`; markStatus.style.color = dummy.marks > 0 ? '#ff6b00' : '#8d8d99'; }
+    explosions.forEach(ex => {
+      ex.t++;
+      if (ex.t === ex.dur) {
+        if (Math.hypot(dummy.x - ex.x, dummy.baseY - ex.y) <= ex.r + dummy.radius) {
+          hitDummy("BOOM", "#ff4500");
+          logEvent("S1 Explosion hit!");
+        } else {
+          logEvent("S1 Explosion missed.");
+        }
+      }
+    });
+    explosions = explosions.filter(ex => ex.t < ex.dur + 10);
     if (s2fx) { s2fx.t += 0.05; if (s2fx.t >= 1) s2fx = null; }
     popups.forEach(p => { p.y -= 0.8; p.life--; });
     popups = popups.filter(p => p.life > 0);
@@ -459,6 +513,7 @@
         player.y = animationState.targetY;
         logEvent("Punch Impact! Automatic Exit Dash Triggered.");
         hitDummy("PUNCH", "#00ff66");
+        addMark();
         animationState.type = 'dashing_out';
         animationState.timer = 0;
         animationState.startX = player.x;
@@ -493,6 +548,18 @@
       } else {
         player.x = animationState.startX + (animationState.targetX - animationState.startX) * animationState.timer;
         player.y = animationState.startY + (animationState.targetY - animationState.startY) * animationState.timer;
+      }
+    }
+
+    // dummy AI: walk toward / away from the player (waits until knockback finishes)
+    if (dummyMode !== 'still' && !draggingDummy && dummy.knockupTimer === 0 && dummy.stun === 0 &&
+        Math.hypot(dummy.targetX - dummy.x, dummy.targetY - dummy.baseY) < 1) {
+      const mx = player.x - dummy.x, my = player.y - dummy.baseY;
+      const md = Math.hypot(mx, my) || 1;
+      const dir = dummyMode === 'chase' ? 1 : -1;
+      if (!(dir === 1 && md <= 50)) {
+        dummy.x = dummy.targetX = Math.max(40, Math.min(canvas.width - 40, dummy.x + dir * (mx / md) * DUMMY_SPEED));
+        dummy.baseY = dummy.targetY = Math.max(40, Math.min(canvas.height - 40, dummy.baseY + dir * (my / md) * DUMMY_SPEED));
       }
     }
 
@@ -570,6 +637,32 @@
       ctx.globalAlpha = 1;
       ctx.lineCap = 'butt';
     }
+
+    // S1 delayed explosions: dotted telegraph, then burst
+    explosions.forEach(e => {
+      ctx.lineCap = 'round';
+      if (e.t < e.dur) {
+        const p = e.t / e.dur;
+        ctx.setLineDash([1, 8]);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(255,69,0,0.9)';
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,200,80,0.8)';
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r * p, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        const p = (e.t - e.dur) / 10;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r * (0.8 + 0.4 * p), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,120,0,${0.5 * (1 - p)})`;
+        ctx.fill();
+      }
+      ctx.lineCap = 'butt';
+    });
 
     // aim line to dummy
     ctx.beginPath();
@@ -654,6 +747,26 @@
     ctx.strokeRect(dx - 12, dy - 12, 24, 22);
     ctx.fillRect(dx - 8, dy - 30, 16, 16);
     ctx.strokeRect(dx - 8, dy - 30, 16, 16);
+
+    // mark pips + stun stars
+    if (dummy.marks > 0) {
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(dx - 10 + i * 10, dy - 40, 3.5, 0, Math.PI * 2);
+        if (i < dummy.marks) { ctx.fillStyle = '#ff6b00'; ctx.fill(); }
+        ctx.strokeStyle = 'rgba(255,107,0,0.8)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    if (dummy.stun > 0) {
+      ctx.font = 'bold 12px monospace';
+      ctx.fillStyle = '#ffe066';
+      for (let i = 0; i < 3; i++) {
+        const ang = dummy.stun * 0.15 + i * 2.094;
+        ctx.fillText('★', dx + Math.cos(ang) * 14 - 5, dy - 34 + Math.sin(ang) * 5);
+      }
+    }
 
     // floating hit labels
     ctx.font = 'bold 13px monospace';
