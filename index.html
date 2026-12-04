@@ -480,7 +480,7 @@
       const bHit = td <= basic.speed + dummy.radius * 0.5;
       if (!bHit) { basic.x += (tx / td) * basic.speed; basic.y += (ty / td) * basic.speed; }
       if (bHit) {
-        if (bHit) { basic.flash = 8; basic.fx = basic.x; basic.fy = basic.y; hitDummy("BA", "#ffe066"); addMark(); logEvent("Basic Attack hit."); }
+        if (bHit) { basic.flash = 8; basic.fx = basic.x; basic.fy = basic.y; hitDummy("BA", "#ffe066"); logEvent("Basic Attack hit."); }
         basic.active = false;
       }
     }
